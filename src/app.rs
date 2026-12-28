@@ -5,6 +5,7 @@ use stock_watcher_cli::api::{RuleState, StockState, WatcherState};
 use stock_watcher_cli::format::{MISSING, number, percent, time};
 
 use crate::fetcher::Fetcher;
+use crate::history_chart::HistoryChart;
 use crate::stock_list::{self, Column, Filter, GroupFilter, Sort};
 
 const ROW_HEIGHT: f32 = 24.0;
@@ -30,8 +31,15 @@ impl eframe::App for WatcherApp {
             Some(Err(error)) => self.view.error = Some(format!("{error:#}")),
             None => {}
         }
+        if let Some((symbol, history)) = self.fetcher.latest_history() {
+            let history = history.map_err(|error| format!("{error:#}"));
+            self.view.history.show_history(symbol, history);
+        }
         if self.view.ui(ui) {
             self.fetcher.refresh();
+        }
+        if let Some(symbol) = self.view.history_to_fetch() {
+            self.fetcher.request_history(symbol);
         }
     }
 }
@@ -45,6 +53,7 @@ struct View {
     filter: Filter,
     sort: Option<Sort>,
     selected: Option<String>,
+    history: HistoryChart,
 }
 
 impl View {
@@ -56,12 +65,22 @@ impl View {
             filter: Filter::default(),
             sort: None,
             selected: None,
+            history: HistoryChart::default(),
         }
     }
 
     fn show_state(&mut self, state: WatcherState) {
         self.state = Some(state);
         self.error = None;
+        self.history.retry_if_failed();
+    }
+
+    /// The selected symbol, when its closes are missing or older than its price.
+    fn history_to_fetch(&mut self) -> Option<String> {
+        let stock = find_stock(self.state.as_ref()?, self.selected.as_ref()?)?;
+        self.history
+            .needs_fetch(stock)
+            .then(|| stock.symbol.clone())
     }
 
     /// Returns true when the user asks for a refresh.
@@ -106,29 +125,25 @@ impl View {
     }
 
     fn details_panel(&mut self, ui: &mut Ui) {
-        let Some(stock) = self.selected_stock() else {
+        let (Some(state), Some(selected)) = (&self.state, &self.selected) else {
+            return;
+        };
+        let Some(stock) = find_stock(state, selected) else {
             return;
         };
         let close = egui::Panel::right("details")
             .default_size(360.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
-                    .show(ui, |ui| stock_details(ui, stock, &self.time_zone))
+                    .show(ui, |ui| {
+                        stock_details(ui, stock, &mut self.history, &self.time_zone)
+                    })
                     .inner
             })
             .inner;
         if close {
             self.selected = None;
         }
-    }
-
-    fn selected_stock(&self) -> Option<&StockState> {
-        let symbol = self.selected.as_ref()?;
-        self.state
-            .as_ref()?
-            .stocks
-            .iter()
-            .find(|stock| stock.symbol == *symbol)
     }
 
     fn stock_table(&mut self, ui: &mut Ui) {
@@ -195,6 +210,10 @@ impl View {
     }
 }
 
+fn find_stock<'a>(state: &'a WatcherState, symbol: &str) -> Option<&'a StockState> {
+    state.stocks.iter().find(|stock| stock.symbol == symbol)
+}
+
 fn summary(state: &WatcherState, time_zone: &TimeZone) -> String {
     format!(
         "Last poll {}, next {}{}  |  {} stocks, {} triggered rules, {} failed fetches",
@@ -253,7 +272,12 @@ fn cell(ui: &mut Ui, stock: &StockState, column: Column) {
 }
 
 /// Returns true when the user closes the panel.
-fn stock_details(ui: &mut Ui, stock: &StockState, time_zone: &TimeZone) -> bool {
+fn stock_details(
+    ui: &mut Ui,
+    stock: &StockState,
+    history: &mut HistoryChart,
+    time_zone: &TimeZone,
+) -> bool {
     ui.add_space(6.0);
     let close = ui
         .horizontal(|ui| {
@@ -273,6 +297,8 @@ fn stock_details(ui: &mut Ui, stock: &StockState, time_zone: &TimeZone) -> bool 
             "Last fetch failed; values are from an earlier poll",
         );
     }
+    ui.add_space(6.0);
+    history.ui(ui, &stock.symbol);
     ui.add_space(6.0);
 
     let average = stock.sma_days.map_or_else(
@@ -347,7 +373,7 @@ fn trend(ui: &mut Ui, value: Option<f64>) {
     });
 }
 
-fn trend_color(value: Option<f64>, dark_mode: bool) -> Option<Color32> {
+pub fn trend_color(value: Option<f64>, dark_mode: bool) -> Option<Color32> {
     let value = value?;
     let (up, down) = if dark_mode {
         (
@@ -370,7 +396,7 @@ fn trend_color(value: Option<f64>, dark_mode: bool) -> Option<Color32> {
 }
 
 /// DROP_SHARP_DAY becomes "Drop sharp day".
-fn rule_title(code: &str) -> String {
+pub fn rule_title(code: &str) -> String {
     let words = code.replace('_', " ").to_lowercase();
     let mut letters = words.chars();
     letters.next().map_or_else(String::new, |first| {
@@ -421,6 +447,46 @@ pub mod tests {
         harness.get_by_label("Close").click();
         harness.run();
         assert_eq!(harness.state().selected, None);
+    }
+
+    #[test]
+    fn selected_stock_shows_its_history_for_each_period() {
+        let mut view = loaded_view();
+        view.selected = Some("AAA.TO".to_owned());
+        assert_eq!(view.history_to_fetch().as_deref(), Some("AAA.TO"));
+        assert_eq!(view.history_to_fetch(), None);
+        let history = serde_json::from_str(
+            r#"{"symbol":"AAA.TO","currency":"CAD","closes":[
+                {"date":"2026-01-09","close":10},
+                {"date":"2026-10-02","close":16},
+                {"date":"2026-10-09","close":20}]}"#,
+        );
+        view.history
+            .show_history("AAA.TO".to_owned(), Ok(history.unwrap()));
+        let mut harness = harness(view);
+
+        harness.get_by_label("1W").click();
+        harness.run();
+        harness.get_by_label(&percent(Some(25.0)));
+
+        harness.get_by_label("1Y").click();
+        harness.run();
+        harness.get_by_label(&percent(Some(100.0)));
+    }
+
+    #[test]
+    fn failed_history_is_shown_and_fetched_again_after_the_next_refresh() {
+        let mut view = loaded_view();
+        view.selected = Some("AAA.TO".to_owned());
+        view.history_to_fetch();
+        view.history
+            .show_history("AAA.TO".to_owned(), Err("no history".to_owned()));
+        assert_eq!(view.history_to_fetch(), None);
+
+        view.show_state(sample());
+        assert_eq!(view.history_to_fetch().as_deref(), Some("AAA.TO"));
+
+        harness(view).get_by_label("no history");
     }
 
     #[test]

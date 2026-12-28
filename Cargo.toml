@@ -8,6 +8,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "accesskit", "clipboard", "system_fonts"] }
 egui_extras = "0.38.1"
+egui_plot = "0.39.0"
 jiff = "1.1.1"
 stock-watcher-cli = { version = "0.1.0", path = "../stock-watcher-cli" }
 

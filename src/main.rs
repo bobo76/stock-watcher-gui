@@ -1,5 +1,6 @@
 mod app;
 mod fetcher;
+mod history_chart;
 mod stock_list;
 
 use clap::Parser;
