@@ -1,0 +1,465 @@
+use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui};
+use egui_extras::{Column as TableColumn, TableBuilder};
+use jiff::tz::TimeZone;
+use stock_watcher_cli::api::{RuleState, StockState, WatcherState};
+use stock_watcher_cli::format::{MISSING, number, percent, time};
+
+use crate::fetcher::Fetcher;
+use crate::stock_list::{self, Column, Filter, GroupFilter, Sort};
+
+const ROW_HEIGHT: f32 = 24.0;
+
+pub struct WatcherApp {
+    fetcher: Fetcher,
+    view: View,
+}
+
+impl WatcherApp {
+    pub fn new(fetcher: Fetcher) -> Self {
+        Self {
+            fetcher,
+            view: View::new(TimeZone::system()),
+        }
+    }
+}
+
+impl eframe::App for WatcherApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        match self.fetcher.latest() {
+            Some(Ok(state)) => self.view.show_state(state),
+            Some(Err(error)) => self.view.error = Some(format!("{error:#}")),
+            None => {}
+        }
+        if self.view.ui(ui) {
+            self.fetcher.refresh();
+        }
+    }
+}
+
+/// Everything on screen, apart from how the data gets there.
+struct View {
+    time_zone: TimeZone,
+    state: Option<WatcherState>,
+    /// Why the last fetch failed; the previous state stays on screen meanwhile
+    error: Option<String>,
+    filter: Filter,
+    sort: Option<Sort>,
+    selected: Option<String>,
+}
+
+impl View {
+    fn new(time_zone: TimeZone) -> Self {
+        Self {
+            time_zone,
+            state: None,
+            error: None,
+            filter: Filter::default(),
+            sort: None,
+            selected: None,
+        }
+    }
+
+    fn show_state(&mut self, state: WatcherState) {
+        self.state = Some(state);
+        self.error = None;
+    }
+
+    /// Returns true when the user asks for a refresh.
+    fn ui(&mut self, ui: &mut Ui) -> bool {
+        let refresh = egui::Panel::top("toolbar")
+            .show(ui, |ui| self.toolbar(ui))
+            .inner;
+        self.details_panel(ui);
+        egui::CentralPanel::default().show(ui, |ui| self.stock_table(ui));
+        refresh
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) -> bool {
+        ui.add_space(6.0);
+        let refresh = ui
+            .horizontal(|ui| {
+                for group in GroupFilter::ALL {
+                    ui.selectable_value(&mut self.filter.group, group, group.title());
+                }
+                ui.separator();
+                ui.checkbox(&mut self.filter.triggered_only, "Triggered only");
+                ui.separator();
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter.text)
+                        .hint_text("Filter by symbol or name")
+                        .desired_width(200.0),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.button("Refresh").clicked()
+                })
+                .inner
+            })
+            .inner;
+        if let Some(state) = &self.state {
+            ui.weak(summary(state, &self.time_zone));
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.add_space(4.0);
+        refresh
+    }
+
+    fn details_panel(&mut self, ui: &mut Ui) {
+        let Some(stock) = self.selected_stock() else {
+            return;
+        };
+        let close = egui::Panel::right("details")
+            .default_size(360.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .show(ui, |ui| stock_details(ui, stock, &self.time_zone))
+                    .inner
+            })
+            .inner;
+        if close {
+            self.selected = None;
+        }
+    }
+
+    fn selected_stock(&self) -> Option<&StockState> {
+        let symbol = self.selected.as_ref()?;
+        self.state
+            .as_ref()?
+            .stocks
+            .iter()
+            .find(|stock| stock.symbol == *symbol)
+    }
+
+    fn stock_table(&mut self, ui: &mut Ui) {
+        let Some(state) = &self.state else {
+            if self.error.is_none() {
+                ui.centered_and_justified(|ui| ui.spinner());
+            }
+            return;
+        };
+        if state.last_poll_at.is_none() {
+            ui.label("No poll has finished since the service started. This updates by itself.");
+            return;
+        }
+        let stocks = stock_list::visible(&state.stocks, &self.filter, self.sort);
+        if stocks.is_empty() {
+            ui.label("No stock matches the filter.");
+            return;
+        }
+
+        // Otherwise the text of a cell takes the click meant for its row
+        ui.style_mut().interaction.selectable_labels = false;
+        let mut clicked_column = None;
+        let mut clicked_symbol = None;
+        TableBuilder::new(ui)
+            .striped(true)
+            .sense(Sense::click())
+            .cell_layout(Layout::left_to_right(Align::Center))
+            .auto_shrink(false)
+            .column(TableColumn::initial(90.0).resizable(true))
+            .column(TableColumn::initial(170.0).resizable(true).clip(true))
+            .column(TableColumn::initial(100.0))
+            .columns(TableColumn::initial(80.0), 3)
+            .column(TableColumn::remainder().clip(true))
+            .header(ROW_HEIGHT, |mut header| {
+                for column in Column::ALL {
+                    header.col(|ui| {
+                        let title = header_title(column, self.sort);
+                        let button = egui::Button::new(RichText::new(title).strong()).frame(false);
+                        if ui.add(button).clicked() {
+                            clicked_column = Some(column);
+                        }
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(ROW_HEIGHT, stocks.len(), |mut row| {
+                    let stock = stocks[row.index()];
+                    row.set_selected(self.selected.as_ref() == Some(&stock.symbol));
+                    for column in Column::ALL {
+                        row.col(|ui| cell(ui, stock, column));
+                    }
+                    if row.response().clicked() {
+                        clicked_symbol = Some(stock.symbol.clone());
+                    }
+                });
+            });
+
+        if let Some(column) = clicked_column {
+            self.sort = Sort::after_click(self.sort, column);
+        }
+        if clicked_symbol.is_some() {
+            self.selected = clicked_symbol;
+        }
+    }
+}
+
+fn summary(state: &WatcherState, time_zone: &TimeZone) -> String {
+    format!(
+        "Last poll {}, next {}{}  |  {} stocks, {} triggered rules, {} failed fetches",
+        time(state.last_poll_at, time_zone),
+        time(state.next_poll_at, time_zone),
+        if state.dry_run { " (dry run)" } else { "" },
+        state.stock_count,
+        state.triggered_rule_count,
+        state.fetch_failure_count,
+    )
+}
+
+fn header_title(column: Column, sort: Option<Sort>) -> String {
+    match sort {
+        Some(sort) if sort.column == column => {
+            format!(
+                "{} {}",
+                column.title(),
+                if sort.descending { "v" } else { "^" }
+            )
+        }
+        _ => column.title().to_owned(),
+    }
+}
+
+fn cell(ui: &mut Ui, stock: &StockState, column: Column) {
+    match column {
+        Column::Symbol => {
+            ui.strong(&stock.symbol);
+            if stock.fetch_failed {
+                ui.colored_label(ui.visuals().warn_fg_color, "*")
+                    .on_hover_text("Last fetch failed; values are from an earlier poll");
+            }
+        }
+        Column::Name => {
+            ui.label(stock.name.as_deref().unwrap_or(MISSING));
+        }
+        Column::Price => {
+            ui.label(price(stock.price, stock));
+        }
+        Column::DayChange => trend(ui, stock.day_change_pct),
+        Column::FromHigh => {
+            ui.label(percent(stock.from_high_pct));
+        }
+        Column::VsAverage => trend(ui, stock.vs_sma_pct),
+        Column::Triggered => {
+            let rules: Vec<String> = stock
+                .rules
+                .iter()
+                .filter(|rule| rule.triggered)
+                .map(|rule| rule_title(&rule.rule))
+                .collect();
+            ui.label(rules.join(", "));
+        }
+    }
+}
+
+/// Returns true when the user closes the panel.
+fn stock_details(ui: &mut Ui, stock: &StockState, time_zone: &TimeZone) -> bool {
+    ui.add_space(6.0);
+    let close = ui
+        .horizontal(|ui| {
+            ui.heading(&stock.symbol);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.button("Close").clicked()
+            })
+            .inner
+        })
+        .inner;
+    if let Some(name) = &stock.name {
+        ui.label(name);
+    }
+    if stock.fetch_failed {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "Last fetch failed; values are from an earlier poll",
+        );
+    }
+    ui.add_space(6.0);
+
+    let average = stock.sma_days.map_or_else(
+        || "Average".to_owned(),
+        |days| format!("{days}-day average"),
+    );
+    let range = format!("{} to {}", number(stock.low_52w), number(stock.high_52w));
+    let trade_date = stock
+        .trade_date
+        .map_or_else(|| MISSING.to_owned(), |date| date.to_string());
+    egui::Grid::new("prices")
+        .num_columns(2)
+        .spacing([16.0, 6.0])
+        .show(ui, |ui| {
+            let mut field = |label: &str, value: String| {
+                ui.weak(label);
+                ui.label(value);
+                ui.end_row();
+            };
+            field("Price", price(stock.price, stock));
+            field("Previous close", number(stock.previous_close));
+            field("Day change", percent(stock.day_change_pct));
+            field("52-week range", range);
+            field("From 52-week high", percent(stock.from_high_pct));
+            field(
+                &average,
+                format!("{} ({})", number(stock.sma), percent(stock.vs_sma_pct)),
+            );
+            field("Trade date", trade_date);
+            field("Priced at", time(stock.priced_at, time_zone));
+        });
+
+    for rule in &stock.rules {
+        ui.separator();
+        rule_details(ui, rule, time_zone);
+    }
+    close
+}
+
+fn rule_details(ui: &mut Ui, rule: &RuleState, time_zone: &TimeZone) {
+    ui.horizontal(|ui| {
+        ui.strong(rule_title(&rule.rule));
+        if rule.triggered {
+            ui.colored_label(ui.visuals().warn_fg_color, "triggered");
+        }
+        ui.weak(format!("alert {}", rule.alert_status.to_lowercase()));
+    });
+    if let Some(message) = &rule.message {
+        ui.label(message);
+    }
+    if let Some(at) = rule.last_alert_at {
+        let message = rule.last_alert_message.as_deref().unwrap_or(MISSING);
+        ui.weak(format!(
+            "Last alert {}: {message}",
+            time(Some(at), time_zone)
+        ));
+    }
+}
+
+fn price(value: Option<f64>, stock: &StockState) -> String {
+    match &stock.currency {
+        Some(currency) => format!("{} {currency}", number(value)),
+        None => number(value),
+    }
+}
+
+fn trend(ui: &mut Ui, value: Option<f64>) {
+    let text = RichText::new(percent(value));
+    ui.label(match trend_color(value, ui.visuals().dark_mode) {
+        Some(color) => text.color(color),
+        None => text,
+    });
+}
+
+fn trend_color(value: Option<f64>, dark_mode: bool) -> Option<Color32> {
+    let value = value?;
+    let (up, down) = if dark_mode {
+        (
+            Color32::from_rgb(90, 200, 120),
+            Color32::from_rgb(255, 120, 110),
+        )
+    } else {
+        (
+            Color32::from_rgb(20, 120, 50),
+            Color32::from_rgb(190, 30, 30),
+        )
+    };
+    if value > 0.0 {
+        Some(up)
+    } else if value < 0.0 {
+        Some(down)
+    } else {
+        None
+    }
+}
+
+/// DROP_SHARP_DAY becomes "Drop sharp day".
+fn rule_title(code: &str) -> String {
+    let words = code.replace('_', " ").to_lowercase();
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
+#[cfg(test)]
+pub mod tests {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    pub fn sample() -> WatcherState {
+        serde_json::from_str(include_str!("../../stock-watcher-cli/tests/state.json")).unwrap()
+    }
+
+    fn harness(view: View) -> Harness<'static, View> {
+        Harness::builder()
+            .with_size([1150.0, 720.0])
+            .build_ui_state(
+                |ui, view: &mut View| {
+                    view.ui(ui);
+                },
+                view,
+            )
+    }
+
+    fn loaded_view() -> View {
+        let mut view = View::new(TimeZone::UTC);
+        view.show_state(sample());
+        view
+    }
+
+    #[test]
+    fn clicking_a_row_opens_its_details() {
+        let mut harness = harness(loaded_view());
+        assert!(harness.query_by_label("Previous close").is_none());
+
+        harness.get_by_label("Example A").click();
+        harness.run();
+
+        assert_eq!(harness.state().selected.as_deref(), Some("AAA.TO"));
+        harness.get_by_label("Previous close");
+        harness.get_by_label("Last alert 2026-10-09 13:45: Down 4.7% today");
+
+        harness.get_by_label("Close").click();
+        harness.run();
+        assert_eq!(harness.state().selected, None);
+    }
+
+    #[test]
+    fn group_filter_hides_other_stocks() {
+        let mut harness = harness(loaded_view());
+        harness.get_by_label("BBB");
+
+        harness.get_by_label("Holdings").click();
+        harness.run();
+
+        harness.get_by_label("AAA.TO");
+        assert!(harness.query_by_label("BBB").is_none());
+    }
+
+    #[test]
+    fn failed_fetch_keeps_previous_stocks_on_screen() {
+        let mut view = loaded_view();
+        view.error = Some("service is down".to_owned());
+
+        let harness = harness(view);
+
+        harness.get_by_label("service is down");
+        harness.get_by_label("AAA.TO");
+    }
+
+    #[test]
+    fn clicking_a_header_sorts_the_table() {
+        let mut harness = harness(loaded_view());
+
+        harness.get_by_label("Symbol").click();
+        harness.run();
+        harness.get_by_label("Symbol ^").click();
+        harness.run();
+
+        harness.get_by_label("Symbol v");
+    }
+
+    #[test]
+    fn rule_title_is_readable() {
+        assert_eq!(rule_title("DROP_SHARP_DAY"), "Drop sharp day");
+    }
+}
