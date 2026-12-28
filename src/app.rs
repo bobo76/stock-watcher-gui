@@ -25,16 +25,21 @@ impl WatcherApp {
 }
 
 impl eframe::App for WatcherApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        match self.fetcher.latest() {
-            Some(Ok(state)) => self.view.show_state(state),
-            Some(Err(error)) => self.view.error = Some(format!("{error:#}")),
-            None => {}
+    /// Also runs while the window is hidden, unlike `ui`, so results never pile up.
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        for result in self.fetcher.results() {
+            match result {
+                Ok(state) => self.view.show_state(state),
+                Err(error) => self.view.error = Some(format!("{error:#}")),
+            }
         }
-        if let Some((symbol, history)) = self.fetcher.latest_history() {
+        for (symbol, history) in self.fetcher.histories() {
             let history = history.map_err(|error| format!("{error:#}"));
             self.view.history.show_history(symbol, history);
         }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         if self.view.ui(ui) {
             self.fetcher.refresh();
         }
@@ -406,10 +411,13 @@ pub fn rule_title(code: &str) -> String {
 
 #[cfg(test)]
 pub mod tests {
+    use anyhow::anyhow;
+    use eframe::App;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+    use crate::fetcher::tests::fed_by_hand;
 
     pub fn sample() -> WatcherState {
         serde_json::from_str(include_str!("../../stock-watcher-cli/tests/state.json")).unwrap()
@@ -487,6 +495,80 @@ pub mod tests {
         assert_eq!(view.history_to_fetch().as_deref(), Some("AAA.TO"));
 
         harness(view).get_by_label("no history");
+    }
+
+    #[test]
+    fn failed_history_refresh_keeps_the_chart() {
+        let mut view = loaded_view();
+        view.selected = Some("AAA.TO".to_owned());
+        view.history_to_fetch();
+        let history = serde_json::from_str(
+            r#"{"symbol":"AAA.TO","currency":"CAD","closes":[
+                {"date":"2026-10-02","close":16},
+                {"date":"2026-10-09","close":20}]}"#,
+        );
+        view.history
+            .show_history("AAA.TO".to_owned(), Ok(history.unwrap()));
+        view.history
+            .show_history("AAA.TO".to_owned(), Err("timed out".to_owned()));
+
+        view.show_state(sample());
+        assert_eq!(view.history_to_fetch().as_deref(), Some("AAA.TO"));
+
+        let harness = harness(view);
+        harness.get_by_label("timed out");
+        harness.get_by_label("1W");
+        harness.get_by_label(&percent(Some(25.0)));
+    }
+
+    #[test]
+    fn state_received_while_hidden_survives_a_later_failure() {
+        let (fetcher, results, _histories) = fed_by_hand();
+        let mut app = WatcherApp::new(fetcher);
+        results.send(Ok(sample())).unwrap();
+        results.send(Err(anyhow!("service is down"))).unwrap();
+
+        app.logic(
+            &egui::Context::default(),
+            &mut eframe::Frame::_new_kittest(),
+        );
+
+        assert!(app.view.state.is_some());
+        assert_eq!(app.view.error.as_deref(), Some("service is down"));
+    }
+
+    #[test]
+    fn details_width_is_restored_from_the_saved_memory() {
+        let details_left =
+            |harness: &Harness<'static, View>| harness.get_by_label("Previous close").rect().left();
+        let mut view = loaded_view();
+        view.selected = Some("AAA.TO".to_owned());
+        let mut first = harness(view);
+        first.run();
+        let default_left = details_left(&first);
+
+        // The panel's margin separates its text from the edge that resizes it
+        let edge = egui::pos2(default_left - 9.0, 400.0);
+        let target = edge - egui::vec2(120.0, 0.0);
+        first.hover_at(edge);
+        first.run();
+        first.drag_at(edge);
+        first.run();
+        first.hover_at(target);
+        first.run();
+        first.drop_at(target);
+        first.run();
+        let dragged_left = details_left(&first);
+        assert!(dragged_left < default_left - 60.0);
+        let saved = first.ctx.memory(|memory| ron::to_string(memory).unwrap());
+
+        let mut second = harness(loaded_view());
+        let memory = ron::from_str(&saved).unwrap();
+        second.ctx.memory_mut(|current| *current = memory);
+        second.state_mut().selected = Some("AAA.TO".to_owned());
+        second.run();
+
+        assert!((details_left(&second) - dragged_left).abs() < 1.0);
     }
 
     #[test]

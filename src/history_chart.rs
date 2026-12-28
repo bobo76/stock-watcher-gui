@@ -60,7 +60,9 @@ pub struct HistoryChart {
     period: Period,
     /// Symbol and pricing time last asked for, so each poll of a stock is fetched once
     requested: Option<(String, Option<Timestamp>)>,
-    loaded: Option<(String, Result<StockHistory, String>)>,
+    loaded: Option<(String, StockHistory)>,
+    /// Symbol and reason of the last failed fetch; closes loaded before it stay on screen
+    error: Option<(String, String)>,
 }
 
 impl HistoryChart {
@@ -75,26 +77,32 @@ impl HistoryChart {
     }
 
     pub fn show_history(&mut self, symbol: String, history: Result<StockHistory, String>) {
-        self.loaded = Some((symbol, history));
+        match history {
+            Ok(history) => {
+                self.loaded = Some((symbol, history));
+                self.error = None;
+            }
+            Err(error) => self.error = Some((symbol, error)),
+        }
     }
 
     pub fn retry_if_failed(&mut self) {
-        if matches!(self.loaded, Some((_, Err(_)))) {
+        if self.error.is_some() {
             self.requested = None;
         }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, symbol: &str) {
-        let history = match &self.loaded {
-            Some((loaded, Ok(history))) if loaded == symbol => history,
-            Some((loaded, Err(error))) if loaded == symbol => {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-                return;
-            }
-            _ => {
+        let error = self.error.as_ref().filter(|(failed, _)| failed == symbol);
+        if let Some((_, error)) = error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        let loaded = self.loaded.as_ref().filter(|(loaded, _)| loaded == symbol);
+        let Some((_, history)) = loaded else {
+            if error.is_none() {
                 ui.weak("Loading price history...");
-                return;
             }
+            return;
         };
         if history.closes.is_empty() {
             ui.weak("No price history yet");
@@ -129,17 +137,13 @@ fn plot(ui: &mut Ui, period: Period, history: &StockHistory) {
     let color = trend_color(change_pct(closes), ui.visuals().dark_mode)
         .unwrap_or_else(|| ui.visuals().text_color());
     let event_color = ui.visuals().warn_fg_color;
-    let markers = [
-        ("HOLDING", MarkerShape::Down),
-        ("WATCHLIST", MarkerShape::Up),
-    ]
-    .map(|(group, shape)| {
+    let markers = [MarkerShape::Down, MarkerShape::Up, MarkerShape::Diamond].map(|shape| {
         let points: Vec<[f64; 2]> = events
             .iter()
-            .filter(|(_, event)| event.group == group)
+            .filter(|(_, event)| event_shape(&event.group) == shape)
             .map(|(close, _)| [f64::from(days_between(first_date, close.date)), close.close])
             .collect();
-        Points::new(group, points)
+        Points::new(format!("{shape:?}"), points)
             .shape(shape)
             .radius(EVENT_RADIUS)
             .color(event_color)
@@ -202,6 +206,15 @@ fn plot(ui: &mut Ui, period: Period, history: &StockHistory) {
                 plot.points(points);
             }
         });
+}
+
+/// Groups are free text, so one added to the service still gets a marker.
+fn event_shape(group: &str) -> MarkerShape {
+    match group {
+        "HOLDING" => MarkerShape::Down,
+        "WATCHLIST" => MarkerShape::Up,
+        _ => MarkerShape::Diamond,
+    }
 }
 
 /// The events of the period, each with the close it is drawn on.
@@ -378,6 +391,13 @@ mod tests {
         assert_eq!(placed[0].0.date, date(2026, 10, 5));
         assert_eq!(place_events(Period::Year.of(&closes), &events).len(), 2);
         assert!(place_events(&[], &events).is_empty());
+    }
+
+    #[test]
+    fn events_of_an_unknown_group_get_their_own_marker() {
+        assert_eq!(event_shape("HOLDING"), MarkerShape::Down);
+        assert_eq!(event_shape("WATCHLIST"), MarkerShape::Up);
+        assert_eq!(event_shape("SOMETHING_NEW"), MarkerShape::Diamond);
     }
 
     #[test]
