@@ -94,4 +94,4 @@ jobs:
       - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
         with:
           files: stock-watcher-gui-windows-x64.zip
-          generate_release_notes: true
+          # No generate_release_notes: ubuntu.yml writes them, and a second run would repeat them.
