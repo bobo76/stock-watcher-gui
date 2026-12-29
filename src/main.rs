@@ -1,5 +1,7 @@
+mod api;
 mod app;
 mod fetcher;
+mod format;
 mod history_chart;
 mod stock_list;
 

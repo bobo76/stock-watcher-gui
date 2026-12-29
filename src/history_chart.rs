@@ -1,9 +1,9 @@
+use crate::api::{DailyClose, RuleEvent, StockHistory, StockState};
+use crate::format::{number, percent};
 use eframe::egui::{RichText, Ui};
 use egui_plot::{GridInput, GridMark, HoverPosition, Line, MarkerShape, Plot, PlotPoints, Points};
 use jiff::civil::Date;
 use jiff::{Span, Timestamp, ToSpan};
-use stock_watcher_cli::api::{DailyClose, RuleEvent, StockHistory, StockState};
-use stock_watcher_cli::format::{number, percent};
 
 use crate::app::{rule_title, trend_color};
 

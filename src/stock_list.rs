@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use stock_watcher_cli::api::StockState;
+use crate::api::StockState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {

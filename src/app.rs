@@ -1,8 +1,8 @@
+use crate::api::{RuleState, StockState, WatcherState};
+use crate::format::{MISSING, number, percent, time};
 use eframe::egui::{self, Align, Color32, Key, Layout, Modifiers, RichText, Sense, Ui};
 use egui_extras::{Column as TableColumn, TableBuilder};
 use jiff::tz::TimeZone;
-use stock_watcher_cli::api::{RuleState, StockState, WatcherState};
-use stock_watcher_cli::format::{MISSING, number, percent, time};
 
 use crate::fetcher::Fetcher;
 use crate::history_chart::HistoryChart;
@@ -456,7 +456,7 @@ pub mod tests {
     use crate::fetcher::tests::fed_by_hand;
 
     pub fn sample() -> WatcherState {
-        serde_json::from_str(include_str!("../../stock-watcher-cli/tests/state.json")).unwrap()
+        serde_json::from_str(include_str!("../tests/state.json")).unwrap()
     }
 
     fn harness(view: View) -> Harness<'static, View> {

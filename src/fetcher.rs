@@ -2,9 +2,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
+use crate::api::{Client, StockHistory, WatcherState, parse};
 use anyhow::Result;
 use eframe::egui;
-use stock_watcher_cli::api::{Client, StockHistory, WatcherState, parse};
 
 /// The service polls every 15 minutes; this only bounds how late a new poll shows up.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);

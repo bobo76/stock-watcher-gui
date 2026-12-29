@@ -12,4 +12,3 @@ cargo install --path .    # then: stock-watcher-gui
 ```
 
 The service is expected at `http://127.0.0.1:8091`; change it with `--url` or `STOCK_WATCHER_URL` (plain HTTP only).
-It shares its API client with `../stock-watcher-cli`, so keep both folders side by side.

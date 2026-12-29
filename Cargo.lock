@@ -3097,18 +3097,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
-name = "stock-watcher-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "jiff",
- "serde",
- "serde_json",
- "ureq",
-]
-
-[[package]]
 name = "stock-watcher-gui"
 version = "0.1.0"
 dependencies = [
@@ -3120,8 +3108,9 @@ dependencies = [
  "egui_plot",
  "jiff",
  "ron",
+ "serde",
  "serde_json",
- "stock-watcher-cli",
+ "ureq",
 ]
 
 [[package]]

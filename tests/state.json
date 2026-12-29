@@ -1,0 +1,75 @@
+{
+  "lastPollAt": "2026-10-09T14:00:00Z",
+  "lastPollTrigger": "SCHEDULED",
+  "nextPollAt": "2026-10-09T14:15:00Z",
+  "dryRun": false,
+  "stockCount": 2,
+  "watchlistCount": 2,
+  "holdingCount": 1,
+  "triggeredRuleCount": 1,
+  "fetchFailureCount": 1,
+  "stocks": [
+    {
+      "symbol": "AAA.TO",
+      "name": "Example A",
+      "groups": [
+        "HOLDING",
+        "WATCHLIST"
+      ],
+      "fetchFailed": false,
+      "pricedAt": "2026-10-09T14:00:00Z",
+      "tradeDate": "2026-10-09",
+      "price": 20.5,
+      "currency": "CAD",
+      "previousClose": 21.5,
+      "dayChangePct": -4.651,
+      "high52w": 25,
+      "low52w": 15,
+      "fromHighPct": -18,
+      "smaDays": 50,
+      "sma": 20,
+      "vsSmaPct": 2.5,
+      "rules": [
+        {
+          "rule": "DROP_SHARP_DAY",
+          "headline": "dropped sharply",
+          "triggered": true,
+          "message": "Down 4.7% today",
+          "alertStatus": "FIRED",
+          "lastAlertAt": "2026-10-09T13:45:00Z",
+          "lastAlertMessage": "Down 4.7% today"
+        },
+        {
+          "rule": "RECOVERY",
+          "headline": "is recovering",
+          "triggered": false,
+          "message": "No long fall",
+          "alertStatus": "ARMED",
+          "lastAlertAt": null,
+          "lastAlertMessage": null
+        }
+      ]
+    },
+    {
+      "symbol": "BBB",
+      "name": null,
+      "groups": [
+        "WATCHLIST"
+      ],
+      "fetchFailed": true,
+      "pricedAt": null,
+      "tradeDate": null,
+      "price": null,
+      "currency": null,
+      "previousClose": null,
+      "dayChangePct": null,
+      "high52w": null,
+      "low52w": null,
+      "fromHighPct": null,
+      "smaDays": null,
+      "sma": null,
+      "vsSmaPct": null,
+      "rules": []
+    }
+  ]
+}
