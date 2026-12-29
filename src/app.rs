@@ -1,8 +1,8 @@
-use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui};
+use crate::api::{RuleState, StockState, WatcherState};
+use crate::format::{MISSING, number, percent, time};
+use eframe::egui::{self, Align, Color32, Key, Layout, Modifiers, RichText, Sense, Ui};
 use egui_extras::{Column as TableColumn, TableBuilder};
 use jiff::tz::TimeZone;
-use stock_watcher_cli::api::{RuleState, StockState, WatcherState};
-use stock_watcher_cli::format::{MISSING, number, percent, time};
 
 use crate::fetcher::Fetcher;
 use crate::history_chart::HistoryChart;
@@ -25,16 +25,21 @@ impl WatcherApp {
 }
 
 impl eframe::App for WatcherApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        match self.fetcher.latest() {
-            Some(Ok(state)) => self.view.show_state(state),
-            Some(Err(error)) => self.view.error = Some(format!("{error:#}")),
-            None => {}
+    /// Also runs while the window is hidden, unlike `ui`, so results never pile up.
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        for result in self.fetcher.results() {
+            match result {
+                Ok(state) => self.view.show_state(state),
+                Err(error) => self.view.error = Some(format!("{error:#}")),
+            }
         }
-        if let Some((symbol, history)) = self.fetcher.latest_history() {
+        for (symbol, history) in self.fetcher.histories() {
             let history = history.map_err(|error| format!("{error:#}"));
             self.view.history.show_history(symbol, history);
         }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         if self.view.ui(ui) {
             self.fetcher.refresh();
         }
@@ -88,9 +93,39 @@ impl View {
         let refresh = egui::Panel::top("toolbar")
             .show(ui, |ui| self.toolbar(ui))
             .inner;
+        let moved = self.move_selection(ui);
         self.details_panel(ui);
-        egui::CentralPanel::default().show(ui, |ui| self.stock_table(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.stock_table(ui, moved));
         refresh
+    }
+
+    /// Selects the stock above or below on an arrow key; returns true when it did.
+    fn move_selection(&mut self, ui: &Ui) -> bool {
+        // A focused widget has its own use for the arrow keys
+        if ui.memory(|memory| memory.focused().is_some()) {
+            return false;
+        }
+        let Some(state) = &self.state else {
+            return false;
+        };
+        if state.last_poll_at.is_none() {
+            return false;
+        }
+        let (up, down) = ui.input_mut(|input| {
+            (
+                input.consume_key(Modifiers::NONE, Key::ArrowUp),
+                input.consume_key(Modifiers::NONE, Key::ArrowDown),
+            )
+        });
+        if up == down {
+            return false;
+        }
+        let stocks = stock_list::visible(&state.stocks, &self.filter, self.sort);
+        let Some(target) = stock_list::neighbour(&stocks, self.selected.as_deref(), down) else {
+            return false;
+        };
+        self.selected = Some(target.symbol.clone());
+        true
     }
 
     fn toolbar(&mut self, ui: &mut Ui) -> bool {
@@ -146,7 +181,7 @@ impl View {
         }
     }
 
-    fn stock_table(&mut self, ui: &mut Ui) {
+    fn stock_table(&mut self, ui: &mut Ui, scroll_to_selected: bool) {
         let Some(state) = &self.state else {
             if self.error.is_none() {
                 ui.centered_and_justified(|ui| ui.spinner());
@@ -167,7 +202,13 @@ impl View {
         ui.style_mut().interaction.selectable_labels = false;
         let mut clicked_column = None;
         let mut clicked_symbol = None;
-        TableBuilder::new(ui)
+        let mut table = TableBuilder::new(ui);
+        if scroll_to_selected
+            && let Some(row) = stock_list::position(&stocks, self.selected.as_deref())
+        {
+            table = table.scroll_to_row(row, None);
+        }
+        table
             .striped(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center))
@@ -406,13 +447,16 @@ pub fn rule_title(code: &str) -> String {
 
 #[cfg(test)]
 pub mod tests {
+    use anyhow::anyhow;
+    use eframe::App;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+    use crate::fetcher::tests::fed_by_hand;
 
     pub fn sample() -> WatcherState {
-        serde_json::from_str(include_str!("../../stock-watcher-cli/tests/state.json")).unwrap()
+        serde_json::from_str(include_str!("../tests/state.json")).unwrap()
     }
 
     fn harness(view: View) -> Harness<'static, View> {
@@ -446,6 +490,65 @@ pub mod tests {
 
         harness.get_by_label("Close").click();
         harness.run();
+        assert_eq!(harness.state().selected, None);
+    }
+
+    #[test]
+    fn arrow_keys_move_through_the_stocks_as_sorted() {
+        let mut view = loaded_view();
+        view.sort = Some(Sort {
+            column: Column::Symbol,
+            descending: true,
+        });
+        let mut harness = harness(view);
+
+        for (key, expected) in [
+            (Key::ArrowDown, "BBB"),
+            (Key::ArrowDown, "AAA.TO"),
+            (Key::ArrowDown, "AAA.TO"),
+            (Key::ArrowUp, "BBB"),
+            (Key::ArrowUp, "BBB"),
+        ] {
+            harness.key_press(key);
+            harness.run();
+            assert_eq!(harness.state().selected.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn arrow_keys_scroll_to_the_selected_stock() {
+        let mut state = sample();
+        state.stocks = (0..60)
+            .map(|index| {
+                let mut stock = sample().stocks.remove(0);
+                stock.symbol = format!("S{index:02}");
+                stock
+            })
+            .collect();
+        let mut view = View::new(TimeZone::UTC);
+        view.show_state(state);
+        let mut harness = harness(view);
+        assert!(harness.query_by_label("S59").is_none());
+
+        harness.key_press(Key::ArrowUp);
+        harness.run();
+
+        assert_eq!(harness.state().selected.as_deref(), Some("S59"));
+        // Once in its row, once as the title of the details
+        assert_eq!(harness.query_all_by_label("S59").count(), 2);
+    }
+
+    #[test]
+    fn arrow_keys_are_left_to_the_focused_filter() {
+        let mut harness = harness(loaded_view());
+        harness
+            .get_by_role(egui::accesskit::Role::TextInput)
+            .focus();
+        harness.run();
+
+        harness.key_press(Key::ArrowDown);
+        harness.run();
+
         assert_eq!(harness.state().selected, None);
     }
 
@@ -487,6 +590,80 @@ pub mod tests {
         assert_eq!(view.history_to_fetch().as_deref(), Some("AAA.TO"));
 
         harness(view).get_by_label("no history");
+    }
+
+    #[test]
+    fn failed_history_refresh_keeps_the_chart() {
+        let mut view = loaded_view();
+        view.selected = Some("AAA.TO".to_owned());
+        view.history_to_fetch();
+        let history = serde_json::from_str(
+            r#"{"symbol":"AAA.TO","currency":"CAD","closes":[
+                {"date":"2026-10-02","close":16},
+                {"date":"2026-10-09","close":20}]}"#,
+        );
+        view.history
+            .show_history("AAA.TO".to_owned(), Ok(history.unwrap()));
+        view.history
+            .show_history("AAA.TO".to_owned(), Err("timed out".to_owned()));
+
+        view.show_state(sample());
+        assert_eq!(view.history_to_fetch().as_deref(), Some("AAA.TO"));
+
+        let harness = harness(view);
+        harness.get_by_label("timed out");
+        harness.get_by_label("1W");
+        harness.get_by_label(&percent(Some(25.0)));
+    }
+
+    #[test]
+    fn state_received_while_hidden_survives_a_later_failure() {
+        let (fetcher, results, _histories) = fed_by_hand();
+        let mut app = WatcherApp::new(fetcher);
+        results.send(Ok(sample())).unwrap();
+        results.send(Err(anyhow!("service is down"))).unwrap();
+
+        app.logic(
+            &egui::Context::default(),
+            &mut eframe::Frame::_new_kittest(),
+        );
+
+        assert!(app.view.state.is_some());
+        assert_eq!(app.view.error.as_deref(), Some("service is down"));
+    }
+
+    #[test]
+    fn details_width_is_restored_from_the_saved_memory() {
+        let details_left =
+            |harness: &Harness<'static, View>| harness.get_by_label("Previous close").rect().left();
+        let mut view = loaded_view();
+        view.selected = Some("AAA.TO".to_owned());
+        let mut first = harness(view);
+        first.run();
+        let default_left = details_left(&first);
+
+        // The panel's margin separates its text from the edge that resizes it
+        let edge = egui::pos2(default_left - 9.0, 400.0);
+        let target = edge - egui::vec2(120.0, 0.0);
+        first.hover_at(edge);
+        first.run();
+        first.drag_at(edge);
+        first.run();
+        first.hover_at(target);
+        first.run();
+        first.drop_at(target);
+        first.run();
+        let dragged_left = details_left(&first);
+        assert!(dragged_left < default_left - 60.0);
+        let saved = first.ctx.memory(|memory| ron::to_string(memory).unwrap());
+
+        let mut second = harness(loaded_view());
+        let memory = ron::from_str(&saved).unwrap();
+        second.ctx.memory_mut(|current| *current = memory);
+        second.state_mut().selected = Some("AAA.TO".to_owned());
+        second.run();
+
+        assert!((details_left(&second) - dragged_left).abs() < 1.0);
     }
 
     #[test]

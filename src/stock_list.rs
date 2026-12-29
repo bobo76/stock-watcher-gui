@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use stock_watcher_cli::api::StockState;
+use crate::api::StockState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {
@@ -123,6 +123,28 @@ pub fn visible<'a>(
         visible.sort_by(|a, b| compare(a, b, sort));
     }
     visible
+}
+
+pub fn position(stocks: &[&StockState], symbol: Option<&str>) -> Option<usize> {
+    let symbol = symbol?;
+    stocks.iter().position(|stock| stock.symbol == symbol)
+}
+
+/// The stock below or above the selected one, stopping at both ends. When the selected one is not
+/// listed, starts from the top going down and from the bottom going up.
+pub fn neighbour<'a>(
+    stocks: &[&'a StockState],
+    selected: Option<&str>,
+    down: bool,
+) -> Option<&'a StockState> {
+    let last = stocks.len().checked_sub(1)?;
+    let index = match (position(stocks, selected), down) {
+        (Some(index), true) => (index + 1).min(last),
+        (Some(index), false) => index.saturating_sub(1),
+        (None, true) => 0,
+        (None, false) => last,
+    };
+    Some(stocks[index])
 }
 
 fn compare(a: &StockState, b: &StockState, sort: Sort) -> Ordering {
