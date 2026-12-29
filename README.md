@@ -12,3 +12,14 @@ cargo install --path .    # then: stock-watcher-gui
 ```
 
 The service is expected at `http://127.0.0.1:8091`; change it with `--url` or `STOCK_WATCHER_URL` (plain HTTP only).
+
+## Builds and releases
+
+GitHub Actions builds, tests and lints every pull request and every push to `master`, on Ubuntu 24.04 and Windows. Each run
+keeps the packaged app as an artifact. Pull requests that only change documentation skip these jobs.
+
+To publish a release, set the version in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, commit, then push a matching tag:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
