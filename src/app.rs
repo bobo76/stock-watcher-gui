@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui};
+use eframe::egui::{self, Align, Color32, Key, Layout, Modifiers, RichText, Sense, Ui};
 use egui_extras::{Column as TableColumn, TableBuilder};
 use jiff::tz::TimeZone;
 use stock_watcher_cli::api::{RuleState, StockState, WatcherState};
@@ -93,9 +93,39 @@ impl View {
         let refresh = egui::Panel::top("toolbar")
             .show(ui, |ui| self.toolbar(ui))
             .inner;
+        let moved = self.move_selection(ui);
         self.details_panel(ui);
-        egui::CentralPanel::default().show(ui, |ui| self.stock_table(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.stock_table(ui, moved));
         refresh
+    }
+
+    /// Selects the stock above or below on an arrow key; returns true when it did.
+    fn move_selection(&mut self, ui: &Ui) -> bool {
+        // A focused widget has its own use for the arrow keys
+        if ui.memory(|memory| memory.focused().is_some()) {
+            return false;
+        }
+        let Some(state) = &self.state else {
+            return false;
+        };
+        if state.last_poll_at.is_none() {
+            return false;
+        }
+        let (up, down) = ui.input_mut(|input| {
+            (
+                input.consume_key(Modifiers::NONE, Key::ArrowUp),
+                input.consume_key(Modifiers::NONE, Key::ArrowDown),
+            )
+        });
+        if up == down {
+            return false;
+        }
+        let stocks = stock_list::visible(&state.stocks, &self.filter, self.sort);
+        let Some(target) = stock_list::neighbour(&stocks, self.selected.as_deref(), down) else {
+            return false;
+        };
+        self.selected = Some(target.symbol.clone());
+        true
     }
 
     fn toolbar(&mut self, ui: &mut Ui) -> bool {
@@ -151,7 +181,7 @@ impl View {
         }
     }
 
-    fn stock_table(&mut self, ui: &mut Ui) {
+    fn stock_table(&mut self, ui: &mut Ui, scroll_to_selected: bool) {
         let Some(state) = &self.state else {
             if self.error.is_none() {
                 ui.centered_and_justified(|ui| ui.spinner());
@@ -172,7 +202,13 @@ impl View {
         ui.style_mut().interaction.selectable_labels = false;
         let mut clicked_column = None;
         let mut clicked_symbol = None;
-        TableBuilder::new(ui)
+        let mut table = TableBuilder::new(ui);
+        if scroll_to_selected
+            && let Some(row) = stock_list::position(&stocks, self.selected.as_deref())
+        {
+            table = table.scroll_to_row(row, None);
+        }
+        table
             .striped(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center))
@@ -454,6 +490,65 @@ pub mod tests {
 
         harness.get_by_label("Close").click();
         harness.run();
+        assert_eq!(harness.state().selected, None);
+    }
+
+    #[test]
+    fn arrow_keys_move_through_the_stocks_as_sorted() {
+        let mut view = loaded_view();
+        view.sort = Some(Sort {
+            column: Column::Symbol,
+            descending: true,
+        });
+        let mut harness = harness(view);
+
+        for (key, expected) in [
+            (Key::ArrowDown, "BBB"),
+            (Key::ArrowDown, "AAA.TO"),
+            (Key::ArrowDown, "AAA.TO"),
+            (Key::ArrowUp, "BBB"),
+            (Key::ArrowUp, "BBB"),
+        ] {
+            harness.key_press(key);
+            harness.run();
+            assert_eq!(harness.state().selected.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn arrow_keys_scroll_to_the_selected_stock() {
+        let mut state = sample();
+        state.stocks = (0..60)
+            .map(|index| {
+                let mut stock = sample().stocks.remove(0);
+                stock.symbol = format!("S{index:02}");
+                stock
+            })
+            .collect();
+        let mut view = View::new(TimeZone::UTC);
+        view.show_state(state);
+        let mut harness = harness(view);
+        assert!(harness.query_by_label("S59").is_none());
+
+        harness.key_press(Key::ArrowUp);
+        harness.run();
+
+        assert_eq!(harness.state().selected.as_deref(), Some("S59"));
+        // Once in its row, once as the title of the details
+        assert_eq!(harness.query_all_by_label("S59").count(), 2);
+    }
+
+    #[test]
+    fn arrow_keys_are_left_to_the_focused_filter() {
+        let mut harness = harness(loaded_view());
+        harness
+            .get_by_role(egui::accesskit::Role::TextInput)
+            .focus();
+        harness.run();
+
+        harness.key_press(Key::ArrowDown);
+        harness.run();
+
         assert_eq!(harness.state().selected, None);
     }
 
