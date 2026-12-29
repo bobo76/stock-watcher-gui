@@ -6,6 +6,21 @@ price chart (1 week to 1 year, with the days a rule started triggering), prices,
 The window's size and position, and the widths of the details panel and table columns, are saved for the next start in
 `~/.local/share/stock-watcher-gui/`. Wayland does not let an app read or choose its position, so there only the rest is restored.
 
+## Install on Linux
+
+Unpack `stock-watcher-gui-linux-x64.tar.gz` from the latest GitHub release and run its installer (per user, no sudo):
+
+```bash
+tar -xzf stock-watcher-gui-linux-x64.tar.gz
+stock-watcher-gui-linux-x64/install.sh
+```
+
+It puts the app in `~/.local/opt/stock-watcher-gui` (linked from `~/.local/bin`), plus the desktop entry and icons under
+`~/.local/share`. Run a newer tarball's `install.sh` to upgrade in place. `install.sh --uninstall` removes it and keeps the
+saved window layout.
+
+## Build and run
+
 ```bash
 cargo run --release
 cargo install --path .    # then: stock-watcher-gui

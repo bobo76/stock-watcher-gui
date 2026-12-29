@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Stock Watcher
+Comment=Prices, rules and alerts of the stocks the stock-watcher service follows
+Exec=stock-watcher-gui
+Icon=stock-watcher-gui
+Terminal=false
+Categories=Office;Finance;
+StartupWMClass=stock-watcher-gui
