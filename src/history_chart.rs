@@ -237,7 +237,7 @@ fn place_events<'a>(
 
 fn change_pct(closes: &[DailyClose]) -> Option<f64> {
     let (first, last) = (closes.first()?.close, closes.last()?.close);
-    (first > 0.0).then(|| (last / first - 1.0) * 100.0)
+    (first > 0.0).then_some((last / first - 1.0) * 100.0)
 }
 
 fn days_between(start: Date, end: Date) -> i32 {
