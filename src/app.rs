@@ -1,11 +1,11 @@
-use crate::api::{RuleState, StockState, WatcherState};
+use crate::api::{DailyClose, RuleState, StockState, Trendline, WatcherState};
 use crate::format::{MISSING, number, percent, time};
 use eframe::egui::{self, Align, Color32, Key, Layout, Modifiers, RichText, Sense, Ui};
 use egui_extras::{Column as TableColumn, TableBuilder};
 use jiff::tz::TimeZone;
 
 use crate::fetcher::Fetcher;
-use crate::history_chart::HistoryChart;
+use crate::history_chart::{HistoryChart, swing_name};
 use crate::stock_list::{self, Column, Filter, GroupFilter, Sort};
 
 const ROW_HEIGHT: f32 = 24.0;
@@ -375,6 +375,9 @@ fn stock_details(
     for rule in &stock.rules {
         ui.separator();
         rule_details(ui, rule, time_zone);
+        if let Some(trendline) = history.trendline(&stock.symbol, &rule.rule) {
+            trendline_details(ui, trendline);
+        }
     }
     close
 }
@@ -397,6 +400,23 @@ fn rule_details(ui: &mut Ui, rule: &RuleState, time_zone: &TimeZone) {
             time(Some(at), time_zone)
         ));
     }
+}
+
+fn trendline_details(ui: &mut Ui, trendline: &Trendline) {
+    let point = |close: &DailyClose| format!("{} on {}", number(Some(close.close)), close.date);
+    if let (Some(start), Some(through)) = (&trendline.start, &trendline.through) {
+        ui.label(format!(
+            "Line from {} through {}",
+            point(start),
+            point(through)
+        ));
+    }
+    let swing_points: Vec<String> = trendline.swing_points.iter().map(point).collect();
+    ui.weak(format!(
+        "{}s: {}",
+        swing_name(&trendline.rule),
+        swing_points.join(", ")
+    ));
 }
 
 fn price(value: Option<f64>, stock: &StockState) -> String {
@@ -575,6 +595,37 @@ pub mod tests {
         harness.get_by_label("1Y").click();
         harness.run();
         harness.get_by_label(&percent(Some(100.0)));
+    }
+
+    #[test]
+    fn trendline_rule_lists_its_line_and_swing_points() {
+        let mut state = sample();
+        state.stocks[0].rules[1].rule = "TRENDLINE_BREAK_UP".to_owned();
+        let mut view = View::new(TimeZone::UTC);
+        view.show_state(state);
+        view.selected = Some("AAA.TO".to_owned());
+        view.history_to_fetch();
+        let history = serde_json::from_str(
+            r#"{"symbol":"AAA.TO","currency":"CAD","closes":[
+                {"date":"2026-10-02","close":25},
+                {"date":"2026-10-05","close":22},
+                {"date":"2026-10-06","close":23},
+                {"date":"2026-10-09","close":20}],
+                "trendlines":[{"rule":"TRENDLINE_BREAK_UP",
+                "start":{"date":"2026-10-02","close":25},"through":{"date":"2026-10-06","close":23},
+                "swingPoints":[{"date":"2026-10-02","close":25},{"date":"2026-10-06","close":23}]}]}"#,
+        );
+        view.history
+            .show_history("AAA.TO".to_owned(), Ok(history.unwrap()));
+        let mut harness = harness(view);
+
+        harness.get_by_label("Line from 25.00 on 2026-10-02 through 23.00 on 2026-10-06");
+        harness.get_by_label("Swing highs: 25.00 on 2026-10-02, 23.00 on 2026-10-06");
+
+        // Hides it on the chart only
+        harness.get_by_label("Trendline").click();
+        harness.run();
+        harness.get_by_label("Line from 25.00 on 2026-10-02 through 23.00 on 2026-10-06");
     }
 
     #[test]

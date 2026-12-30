@@ -67,6 +67,20 @@ pub struct StockHistory {
     /// Oldest first; absent from services that predate it
     #[serde(default)]
     pub events: Vec<RuleEvent>,
+    /// One per trendline rule of the stock; absent from services that predate it
+    #[serde(default)]
+    pub trendlines: Vec<Trendline>,
+}
+
+/// The swing points of a trendline rule, and the two its line runs through: absent when they give no line.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trendline {
+    pub rule: String,
+    pub start: Option<DailyClose>,
+    pub through: Option<DailyClose>,
+    /// Oldest first
+    pub swing_points: Vec<DailyClose>,
 }
 
 /// A trading day on which a rule started triggering.
@@ -195,7 +209,9 @@ mod tests {
         let (url, server) = serve_once(
             "200 OK",
             r#"{"symbol":"^GSPC","currency":"USD","closes":[{"date":"2026-10-09","close":20.5}],
-                "events":[{"date":"2026-10-09","rule":"RECOVERY","group":"WATCHLIST"}]}"#,
+                "events":[{"date":"2026-10-09","rule":"RECOVERY","group":"WATCHLIST"}],
+                "trendlines":[{"rule":"TRENDLINE_BREAK_UP","start":null,"through":null,
+                "swingPoints":[{"date":"2026-10-01","close":22}]}]}"#,
         );
 
         let body = Client::new(&url).history("^GSPC").unwrap();
@@ -215,6 +231,18 @@ mod tests {
                 date: Date::constant(2026, 10, 9),
                 rule: "RECOVERY".to_owned(),
                 group: "WATCHLIST".to_owned(),
+            }]
+        );
+        assert_eq!(
+            history.trendlines,
+            [Trendline {
+                rule: "TRENDLINE_BREAK_UP".to_owned(),
+                start: None,
+                through: None,
+                swing_points: vec![DailyClose {
+                    date: Date::constant(2026, 10, 1),
+                    close: 22.0
+                }],
             }]
         );
         assert_eq!(

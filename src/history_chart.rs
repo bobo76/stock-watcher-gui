@@ -1,7 +1,9 @@
-use crate::api::{DailyClose, RuleEvent, StockHistory, StockState};
+use crate::api::{DailyClose, RuleEvent, StockHistory, StockState, Trendline};
 use crate::format::{number, percent};
 use eframe::egui::{RichText, Ui};
-use egui_plot::{GridInput, GridMark, HoverPosition, Line, MarkerShape, Plot, PlotPoints, Points};
+use egui_plot::{
+    GridInput, GridMark, HoverPosition, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points,
+};
 use jiff::civil::Date;
 use jiff::{Span, Timestamp, ToSpan};
 
@@ -11,6 +13,7 @@ const CHART_HEIGHT: f32 = 180.0;
 const DATE_LABELS: i32 = 4;
 const PRICE_LABELS: f64 = 6.0;
 const EVENT_RADIUS: f32 = 6.0;
+const SWING_POINT_RADIUS: f32 = 4.0;
 /// How close the pointer must be to an event to pick it, as a part of the chart's width
 const EVENT_REACH: f64 = 0.02;
 
@@ -55,14 +58,27 @@ impl Period {
 }
 
 /// The closes of the selected stock, and the period of them on screen.
-#[derive(Default)]
 pub struct HistoryChart {
     period: Period,
+    /// Can be turned off, as a line far from the price flattens the closes
+    show_trendlines: bool,
     /// Symbol and pricing time last asked for, so each poll of a stock is fetched once
     requested: Option<(String, Option<Timestamp>)>,
     loaded: Option<(String, StockHistory)>,
     /// Symbol and reason of the last failed fetch; closes loaded before it stay on screen
     error: Option<(String, String)>,
+}
+
+impl Default for HistoryChart {
+    fn default() -> Self {
+        Self {
+            period: Period::default(),
+            show_trendlines: true,
+            requested: None,
+            loaded: None,
+            error: None,
+        }
+    }
 }
 
 impl HistoryChart {
@@ -92,6 +108,15 @@ impl HistoryChart {
         }
     }
 
+    /// The trendline of a rule, once the history of the stock is loaded.
+    pub fn trendline(&self, symbol: &str, rule: &str) -> Option<&Trendline> {
+        let (_, history) = self
+            .loaded
+            .as_ref()
+            .filter(|(loaded, _)| loaded == symbol)?;
+        history.trendlines.iter().find(|line| line.rule == rule)
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, symbol: &str) {
         let error = self.error.as_ref().filter(|(failed, _)| failed == symbol);
         if let Some((_, error)) = error {
@@ -119,20 +144,57 @@ impl HistoryChart {
                 Some(color) => text.color(color),
                 None => text,
             });
+            if !history.trendlines.is_empty() {
+                ui.checkbox(&mut self.show_trendlines, "Trendline");
+            }
         });
-        plot(ui, self.period, history);
+        let trendlines = if self.show_trendlines {
+            history.trendlines.as_slice()
+        } else {
+            &[]
+        };
+        plot(ui, self.period, history, trendlines);
     }
 }
 
-fn plot(ui: &mut Ui, period: Period, history: &StockHistory) {
+fn plot(ui: &mut Ui, period: Period, history: &StockHistory, trendlines: &[Trendline]) {
     let closes = period.of(&history.closes);
     let currency = history.currency.as_deref().unwrap_or_default();
     let events = place_events(closes, &history.events);
     let first_date = closes[0].date;
     let last_day = days_between(first_date, closes[closes.len() - 1].date);
-    let points: Vec<[f64; 2]> = closes
+    let to_points = |closes: &[DailyClose]| -> Vec<[f64; 2]> {
+        closes
+            .iter()
+            .filter(|close| close.date >= first_date)
+            .map(|close| [f64::from(days_between(first_date, close.date)), close.close])
+            .collect()
+    };
+    let points = to_points(closes);
+    let trendline_color = ui.visuals().hyperlink_color;
+    let trendline_shapes: Vec<_> = trendlines
         .iter()
-        .map(|close| [f64::from(days_between(first_date, close.date)), close.close])
+        .map(|trendline| {
+            let line = Line::new(
+                format!("{} line", trendline.rule),
+                to_points(&line_values(&history.closes, trendline)),
+            )
+            .color(trendline_color)
+            .width(1.5)
+            .style(LineStyle::dashed_loose())
+            .allow_band(false)
+            .allow_hover(false);
+            let swing_points = Points::new(
+                format!("{} swing points", trendline.rule),
+                to_points(&trendline.swing_points),
+            )
+            .shape(MarkerShape::Circle)
+            .filled(false)
+            .radius(SWING_POINT_RADIUS)
+            .color(trendline_color)
+            .allow_hover(false);
+            (line, swing_points)
+        })
         .collect();
     let color = trend_color(change_pct(closes), ui.visuals().dark_mode)
         .unwrap_or_else(|| ui.visuals().text_color());
@@ -188,8 +250,17 @@ fn plot(ui: &mut Ui, period: Period, history: &StockHistory) {
                 .filter(|(event_close, _)| event_close.date == close.date)
                 .map(|(_, event)| format!("\n{}", rule_title(&event.rule)))
                 .collect();
+            let swings: String = trendlines
+                .iter()
+                .filter(|line| {
+                    line.swing_points
+                        .iter()
+                        .any(|swing| swing.date == close.date)
+                })
+                .map(|line| format!("\n{}", swing_name(&line.rule)))
+                .collect();
             Some(format!(
-                "{}\n{} {currency}{rules}",
+                "{}\n{} {currency}{rules}{swings}",
                 close.date,
                 number(Some(close.close))
             ))
@@ -202,10 +273,49 @@ fn plot(ui: &mut Ui, period: Period, history: &StockHistory) {
                     // Dense periods would otherwise be drawn as filled bands
                     .allow_band(false),
             );
+            for (line, swing_points) in trendline_shapes {
+                plot.line(line);
+                plot.points(swing_points);
+            }
             for points in markers {
                 plot.points(points);
             }
         });
+}
+
+/// The line's value on each trading day from its start. It is straight over trading days, so it bends slightly
+/// at weekends on the chart's calendar axis.
+fn line_values(closes: &[DailyClose], trendline: &Trendline) -> Vec<DailyClose> {
+    let index_of = |point: Option<DailyClose>| {
+        closes
+            .binary_search_by_key(&point?.date, |close| close.date)
+            .ok()
+    };
+    let (Some(start), Some(through)) = (index_of(trendline.start), index_of(trendline.through))
+    else {
+        return Vec::new();
+    };
+    if through <= start {
+        return Vec::new();
+    }
+    let slope = (closes[through].close - closes[start].close) / (through - start) as f64;
+    closes[start..]
+        .iter()
+        .enumerate()
+        .map(|(days, close)| DailyClose {
+            date: close.date,
+            close: closes[start].close + slope * days as f64,
+        })
+        .collect()
+}
+
+/// Rising lines under a holding join its lows; the others join highs.
+pub fn swing_name(rule: &str) -> &'static str {
+    if rule.ends_with("_DOWN") {
+        "Swing low"
+    } else {
+        "Swing high"
+    }
 }
 
 /// Groups are free text, so one added to the service still gets a marker.
@@ -391,6 +501,37 @@ mod tests {
         assert_eq!(placed[0].0.date, date(2026, 10, 5));
         assert_eq!(place_events(Period::Year.of(&closes), &events).len(), 2);
         assert!(place_events(&[], &events).is_empty());
+    }
+
+    #[test]
+    fn trendline_is_straight_over_trading_days() {
+        // Friday, Monday, Tuesday, Wednesday
+        let closes =
+            [(9, 20.0), (12, 15.0), (13, 18.0), (14, 25.0)].map(|(day, close)| DailyClose {
+                date: date(2026, 10, day),
+                close,
+            });
+        let mut trendline = Trendline {
+            rule: "TRENDLINE_BREAK_UP".to_owned(),
+            start: Some(closes[0]),
+            through: Some(closes[2]),
+            swing_points: vec![closes[0], closes[2]],
+        };
+
+        let values: Vec<f64> = line_values(&closes, &trendline)
+            .iter()
+            .map(|value| value.close)
+            .collect();
+        assert_eq!(values, [20.0, 19.0, 18.0, 17.0]);
+
+        trendline.through = None;
+        assert!(line_values(&closes, &trendline).is_empty());
+    }
+
+    #[test]
+    fn swing_points_are_named_after_the_rule() {
+        assert_eq!(swing_name("TRENDLINE_BREAK_UP"), "Swing high");
+        assert_eq!(swing_name("TRENDLINE_BREAK_DOWN"), "Swing low");
     }
 
     #[test]
