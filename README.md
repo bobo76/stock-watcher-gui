@@ -28,6 +28,19 @@ cargo install --path .    # then: stock-watcher-gui
 
 The service is expected at `http://127.0.0.1:8091`; change it with `--url` or `STOCK_WATCHER_URL` (plain HTTP only).
 
+## Service on another machine
+
+The service must accept network connections: see "State API" in its README. Then try it with that machine's address:
+
+```bash
+stock-watcher-gui --url http://192.168.1.50:8091
+```
+
+To make the desktop launcher use it too, set the variable for your whole session, then log out and back in:
+
+- Linux with systemd: put `STOCK_WATCHER_URL=http://192.168.1.50:8091` in `~/.config/environment.d/stock-watcher.conf`
+- Windows: `setx STOCK_WATCHER_URL http://192.168.1.50:8091`
+
 ## Builds and releases
 
 GitHub Actions builds, tests and lints every pull request and every push to `master`, on Ubuntu 24.04 and Windows. Each run
